@@ -1,0 +1,71 @@
+"""BioLens Snakemake workflow: ingest -> plan -> analyze -> interpret -> report.
+
+Executed locally with:
+    snakemake --snakefile Snakefile --cores 1 --configfile pipeline_config.json
+"""
+import os
+
+configfile: os.path.join(config["run_dir"], "pipeline_config.json")
+
+workdir: config["run_dir"]
+
+PY = config["python_exe"]
+RUN_DIR = str(config["run_dir"]).replace("\\", "/")
+USER_WF = str(config.get("user_workflow", "auto"))
+WORKFLOWS = list(config["workflows"])
+
+
+rule all:
+    input:
+        expand("results/{wf}.json", wf=WORKFLOWS),
+        "interpretation.json",
+        "report.html",
+        "report.pdf",
+        "done.flag"
+
+
+rule plan:
+    input: "inputs/manifest.json"
+    output: "plan.json"
+    params:
+        py=PY, run_dir=RUN_DIR, user_wf=USER_WF
+    shell:
+        '"{params.py}" -m app.pipeline.cli_step plan --run-dir "{params.run_dir}" --user-workflow "{params.user_wf}"'
+
+
+rule analyze:
+    input: "plan.json"
+    output: "results/{wf}.json"
+    wildcard_constraints:
+        wf="rnaseq_de|fastq_qc|dna_vcf|amplicon|genomics_fasta|generic_table"
+    params:
+        py=PY, run_dir=RUN_DIR
+    shell:
+        '"{params.py}" -m app.pipeline.cli_step analyze --run-dir "{params.run_dir}" --workflow "{wildcards.wf}"'
+
+
+rule interpret:
+    input: expand("results/{wf}.json", wf=WORKFLOWS)
+    output: "interpretation.json"
+    params:
+        py=PY, run_dir=RUN_DIR
+    shell:
+        '"{params.py}" -m app.pipeline.cli_step interpret --run-dir "{params.run_dir}"'
+
+
+rule report:
+    input: "interpretation.json", "plan.json"
+    output: "report.html", "report.pdf"
+    params:
+        py=PY, run_dir=RUN_DIR
+    shell:
+        '"{params.py}" -m app.pipeline.cli_step report --run-dir "{params.run_dir}"'
+
+
+rule finalize:
+    input: "report.html", "report.pdf"
+    output: "done.flag"
+    params:
+        py=PY, run_dir=RUN_DIR
+    shell:
+        '"{params.py}" -m app.pipeline.cli_step finalize --run-dir "{params.run_dir}"'

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BioLens — Local Bioinformatics Analysis Workbench</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="molecular-bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <a class="brand" href="/">
+    <svg class="helix" viewBox="0 0 44 44" fill="none" aria-hidden="true">
+      <path d="M12 4c0 10 20 10 20 18s-20 8-20 18" stroke="#5eead4" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M32 4c0 10-20 10-20 18s20 8 20 18" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>
+      <g stroke="#94a3b8" stroke-width="1.4" opacity=".8">
+        <line x1="14" y1="10" x2="30" y2="10"/><line x1="18" y1="17" x2="26" y2="17"/>
+        <line x1="18" y1="27" x2="26" y2="27"/><line x1="14" y1="34" x2="30" y2="34"/>
+      </g>
+      <circle cx="12" cy="4" r="2.6" fill="#34d399"/><circle cx="32" cy="4" r="2.6" fill="#fb7185"/>
+      <circle cx="12" cy="40" r="2.6" fill="#fbbf24"/><circle cx="32" cy="40" r="2.6" fill="#60a5fa"/>
+    </svg>
+    <div><strong>BioLens</strong><span>Local Bioinformatics Intelligence</span></div>
+  </a>
+  <div class="top-status" id="topStatus">
+    <span class="chip" id="chipOllama">◌ Ollama…</span>
+    <span class="chip" id="chipSnakemake">◌ Snakemake…</span>
+    <span class="chip" id="chipR">◌ R…</span>
+  </div>
+  <div class="top-actions">
+    <button id="btnMenu" class="btn btn-ghost mobile-only" title="Toggle navigation">☰</button>
+    <select id="demoKind" class="demo-select" title="Demo dataset">
+      <option value="multi">Multi-omics</option>
+      <option value="rnaseq">RNA-seq</option>
+      <option value="amplicon">16S microbiome</option>
+    </select>
+    <button id="btnDemo" class="btn btn-ghost">▶ Run Demo</button>
+    <button id="btnGuide" class="btn btn-ghost">? Workflows</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-title">WORKSPACE</div>
+    <button class="nav active" data-view="new"><span>＋</span> New Analysis</button>
+    <button class="nav" data-view="history"><span>◷</span> Run History</button>
+    <button class="nav" data-view="guide"><span>⌘</span> Workflow Catalog</button>
+
+    <div class="side-title" style="margin-top:22px">RECENT RUNS</div>
+    <div id="recentRuns" class="recent-runs"><div class="muted small">No runs yet.</div></div>
+
+    <div class="side-footer">
+      <div class="dna-bases"><span class="base a">A</span><span class="base t">T</span><span class="base g">G</span><span class="base c">C</span></div>
+      <div class="small muted">100% local · no cloud upload<br>Python · R · Snakemake · Ollama</div>
+    </div>
+  </aside>
+
+  <main class="content">
+    <!-- VIEW: NEW ANALYSIS -->
+    <section id="view-new" class="view active">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">SEQUENCING &amp; OMICS WORKBENCH</div>
+          <h1>Upload your data, get answers.</h1>
+          <p class="muted">FASTQ, FASTA, VCF, count matrices, 16S/ITS abundance tables, or any CSV/TSV.
+             BioLens sniffs formats, plans a workflow with your local Qwen model, runs the analysis, and writes a PDF report.</p>
+        </div>
+      </div>
+
+      <div class="stepper" id="stepper">
+        <div class="step active" data-step="1"><b>1</b> Upload</div>
+        <div class="step" data-step="2"><b>2</b> Plan</div>
+        <div class="step" data-step="3"><b>3</b> Analyze</div>
+        <div class="step" data-step="4"><b>4</b> Report</div>
+      </div>
+
+      <!-- STEP 1 -->
+      <div class="card" id="panel-upload">
+        <div class="card-head"><h2>① Upload Files</h2><span class="muted small">Any format · gzip supported · up to 512 MB</span></div>
+        <div class="dropzone" id="dropzone">
+          <div class="drop-icon">⌬</div>
+          <div class="drop-title">Drag &amp; drop sequencing files or tables here</div>
+          <div class="drop-sub">FASTQ (.fq/.fastq/.gz) · FASTA (.fa/.fna/.fasta) · VCF · CSV / TSV / Excel · GFF / BED</div>
+          <button class="btn btn-primary" id="btnPick">Browse Files</button>
+          <input type="file" id="fileInput" multiple hidden>
+        </div>
+        <div id="fileList" class="file-list"></div>
+        <div class="row-end">
+          <button class="btn btn-ghost" id="btnClearFiles" disabled>Clear</button>
+          <button class="btn btn-primary" id="btnInspect" disabled>Inspect &amp; Recommend Workflow →</button>
+        </div>
+      </div>
+
+      <!-- STEP 2 -->
+      <div class="card hidden" id="panel-plan">
+        <div class="card-head"><h2>② Workflow Plan</h2><span class="badge" id="planBadge">Detected</span></div>
+        <div id="detectedFiles" class="detected-grid"></div>
+        <div class="plan-box" id="planBox"></div>
+        <div class="form-grid">
+          <label>Workflow to run
+            <select id="workflowSelect"></select>
+          </label>
+          <label>Min total count (RNA-seq filter)
+            <input type="number" id="paramMinCount" value="10" min="0">
+          </label>
+          <label>|log2FC| significance threshold
+            <input type="number" id="paramLfc" value="1" step="0.1" min="0">
+          </label>
+          <label>Group assignments (optional JSON)
+            <input type="text" id="paramGroups" placeholder='{"sample1":"control","sample2":"treated"}'>
+          </label>
+        </div>
+        <div class="opt-bar">
+          <label class="check-line"><input type="checkbox" id="consultLlm" checked> Consult local Qwen model for planning &amp; interpretation</label>
+          <label>Self-consistency passes
+            <select id="llmPasses">
+              <option value="1">1 — fast</option>
+              <option value="3" selected>3 — balanced (recommended)</option>
+              <option value="5">5 — highest accuracy</option>
+            </select>
+          </label>
+          <label>Model
+            <select id="llmModel"><option value="">Auto-detect</option></select>
+          </label>
+          <span class="small muted">More passes trade analysis time for decision accuracy; deterministic heuristics always ground the LLM.</span>
+        </div>
+        <div class="row-end">
+          <button class="btn btn-ghost" id="btnBackUpload">← Back</button>
+          <button class="btn btn-primary" id="btnLaunch">▶ Launch Analysis Pipeline</button>
+        </div>
+      </div>
+
+      <!-- STEP 3 -->
+      <div class="card hidden" id="panel-running">
+        <div class="card-head"><h2>③ Pipeline Execution</h2><span class="badge info" id="engineBadge">Snakemake</span></div>
+        <div class="progress-wrap"><div class="progress-bar" id="progressBar" style="width:5%"></div></div>
+        <div class="run-message" id="runMessage">Starting Snakemake DAG…</div>
+        <div class="dag" id="dagList"></div>
+        <div class="stage-timeline" id="stageTimeline"></div>
+        <details class="log-box"><summary>Pipeline log</summary><pre id="logTail">Waiting for output…</pre></details>
+      </div>
+
+      <!-- STEP 4 -->
+      <div id="panel-results" class="hidden"></div>
+    </section>
+
+    <!-- VIEW: HISTORY -->
+    <section id="view-history" class="view">
+      <div class="page-head"><div class="eyebrow">ARCHIVE</div><h1>Run History</h1>
+      <p class="muted">All results, plots and PDF reports stay on this machine.</p></div>
+      <div class="card">
+        <div class="card-head"><h2>Saved Runs</h2>
+          <input id="historySearch" type="search" placeholder="Filter by run ID, workflow or status…" style="min-width:260px">
+        </div>
+        <div id="historyCard"><div class="muted">Loading…</div></div>
+      </div>
+    </section>
+
+    <!-- VIEW: GUIDE -->
+    <section id="view-guide" class="view">
+      <div class="page-head"><div class="eyebrow">PIPELINE REFERENCE</div><h1>Workflow Catalog</h1>
+      <p class="muted">BioLens automatically detects applicable workflows and can combine several in one run.</p></div>
+      <div class="guide-grid" id="guideGrid"></div>
+    </section>
+  </main>
+</div>
+
+<!-- AI CHAT DRAWER -->
+<div id="chatDrawer" class="chat-drawer hidden">
+  <div class="chat-head"><div><strong>◈ Ask BioLens AI</strong><span class="small muted" id="chatModel"></span></div>
+    <button class="icon-btn" id="btnCloseChat">✕</button></div>
+  <div class="chat-log" id="chatLog"><div class="chat-msg bot">Ask a question about your results, QC flags or next steps. Answers are grounded in the computed numbers from your local Qwen model.</div></div>
+  <form id="chatForm" class="chat-form"><input id="chatInput" placeholder="e.g. Why did my samples cluster separately in PCA?" autocomplete="off">
+    <button class="btn btn-primary" type="submit">Send</button></form>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

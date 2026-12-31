@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.venv/
+.venv-sm/
+.venv-sm2/
+venv/
+
+# Runtime data & generated reports
+data/runs/
+data/uploads/
+examples/data/
+examples/data_*/
+.tmp/
+*.log
+pip-*/
+pytest-of-*/
+tmp*/
+.snakemake/
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

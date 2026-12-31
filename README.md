@@ -1,0 +1,176 @@
+# ◈ BioLens — Local AI-Assisted Bioinformatics Workbench
+
+Upload sequencing files or omics tables → BioLens detects the data type, consults a local **Qwen 4B** model via Ollama to choose and interpret the analysis, runs a **Snakemake** pipeline (Python + R + scientific statistics), and produces a **comprehensive interactive report with figures, numbers, QC verdicts, prioritized next steps, and one-click PDF download**.
+
+Everything runs **locally**. No sequencing data leaves your machine.
+
+---
+
+## Features
+
+| Capability | Details |
+|---|---|
+| **Universal upload** | FASTQ / FASTQ.gz, FASTA / FASTA.gz, VCF, CSV, TSV, Excel, JSON, GFF, BED, SAM, or arbitrary files; drag-and-drop, gzip-aware content sniffing, SHA-256 provenance |
+| **6 analysis workflows** | RNA-seq differential expression, FASTQ read QC, DNA-seq VCF variant analysis, 16S/ITS microbiome profiling, genome/assembly QC, generic tabular EDA. Multiple workflows can run in a single combined run. |
+| **AI decision support** | Local Qwen 4B via Ollama plans workflows and writes grounded interpretation with **3-pass self-consistency + synthesis** (trading time for accuracy on a small model), QC verdict guardrails, and interactive Q&A about your results |
+| **Real pipeline engine** | Snakemake DAG (`ingest → plan → analyze → interpret → report`) with per-rule CLI steps, live progress, logs and transparent direct-execution fallback |
+| **Python + R stats** | DESeq-style median-of-ratios size factors, negative-binomial GLM Wald tests / Welch t-tests, BH FDR, PCA, PCoA, alpha/beta diversity, N50/L50, Ti/Tv; optional independent **R** `t.test` / `p.adjust` / `prcomp` cross-validation |
+| **Comprehensive report** | KPI cards, QC flags, publication-grade charts, searchable tables, CSV/ZIP exports, standalone HTML and **print-ready PDF** (ReportLab) |
+| **Bioinformatics-themed UI** | DNA-helix branding, nucleotide base accents, stepper, live DAG & stage timeline, configurable LLM passes/model, report preview, figure lightbox, workflow catalog, searchable run history, mobile navigation, AI chat drawer |
+
+---
+
+## Quick Start
+
+### 1. Install dependencies
+
+Python **3.11–3.13** is recommended (Snakemake wheels are readily available). On Python 3.14 + Windows, see [Troubleshooting](docs/TROUBLESHOOTING.md) for installing Snakemake in a small helper venv.
+
+```bash
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# Linux / macOS
+source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+Optional but recommended:
+- **Ollama + Qwen 4B**: `ollama pull qwen3.5:4b` (or any local Qwen model). The app auto-detects the best available Qwen model.
+- **R 4.x** with `jsonlite` (and optionally `ggplot2`): enables independent R statistical cross-validation. If missing, the Python pipeline continues normally.
+
+### 2. Start the web UI
+
+```bash
+python run.py
+```
+
+Open **http://127.0.0.1:8765**. Choose a demo dataset (**Multi-omics**, **RNA-seq**, or **16S microbiome**) and click **▶ Run Demo** to watch the complete pipeline end-to-end. In the workflow plan step you can toggle the local LLM, select any installed Ollama model, and choose 1/3/5 self-consistency passes to trade analysis time for accuracy.
+
+### 3. Or run a full analysis from the command line
+
+```bash
+# Generate sample data
+python -m examples.generate_demo --kind multi
+
+# Run the Snakemake pipeline directly on a staged run directory
+python -m app.pipeline.cli_step run --run-dir data/runs/my_run
+```
+
+### Configuration (environment variables)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama API endpoint |
+| `BIOLENS_OLLAMA_MODEL` | `qwen3.5:4b` | Preferred model (auto-falls back to any installed Qwen) |
+| `BIOLENS_LLM_PASSES` | `3` | Independent LLM passes for self-consistency |
+| `BIOLENS_LLM_TIMEOUT` | `180` | Seconds per Ollama request |
+| `BIOLENS_MAX_UPLOAD_BYTES` | `536870912` | Upload size cap (512 MB) |
+| `BIOLENS_MAX_FASTQ_READS` | `100000` | Reads streamed per FASTQ file for QC |
+| `BIOLENS_DATA_DIR` | `./data` | Where runs and uploads are stored |
+| `BIOLENS_HOST` / `BIOLENS_PORT` | `127.0.0.1` / `8765` | Web server bind address |
+
+---
+
+## Workflows
+
+| Workflow ID | Input | What it computes |
+|---|---|---|
+| `rnaseq_de` | Gene × sample count matrix (+ optional metadata) | Median-of-ratios size factors, CPM/log2 normalization, library-size CV, sample correlation heatmap, PCA, NB-GLM or Welch DE test, BH FDR, volcano / MA / top-feature plots, DE & normalized-count tables |
+| `fastq_qc` | FASTQ(.gz) reads | Streaming Phred Q profile, Q20/Q30, per-cycle GC, read-length distribution, duplication & adapter-hit estimates, ambiguous-base rate, overrepresented sequence |
+| `dna_vcf` | VCF variants | SNV/indel/MNP classes, Ti/Tv ratio, QUAL & PASS rates, allele-frequency spectrum, per-contig density, het/hom-alt ratio, variant classification table |
+| `amplicon` | ASV/OTU/taxa × sample table | Observed features, Shannon, Simpson, Chao1; Bray-Curtis & Jaccard PCoA; top taxa relative abundance; differential taxa (Welch + BH) |
+| `genomics_fasta` | FASTA(.gz) assemblies | Contiguity (N50/L50/N90), total length, GC%, N%, k-mer sets and pairwise k-mer Jaccard similarity (ANI proxy) across genomes |
+| `generic_table` | Any CSV/TSV/Excel/JSON | Schema/cardinality/missingness, numeric distributions, PCA, Isolation Forest outlier screening |
+
+See [docs/WORKFLOWS.md](docs/WORKFLOWS.md) for statistical methods and caveats, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the pipeline design.
+
+---
+
+## How the Local 4B Model Is Used Safely
+
+A 4B model can hallucinate, so BioLens treats it as **decision support**, not as the source of numerical truth:
+
+1. **Facts first**: Every statistic, plot, q-value and QC flag is computed deterministically in Python/R before the LLM sees anything.
+2. **Self-consistency**: Planner and interpreter run 1, 3 or 5 independent passes (default 3) at slightly different temperatures, majority-vote categorical fields, then run a synthesis pass. The inspected multi-pass plan is reused by the pipeline instead of paying for the identical vote twice.
+3. **Grounding**: The prompt receives a compact JSON of computed metrics only and is forbidden from inventing numbers or identifiers.
+4. **Verdict guardrail**: `quality_verdict` is forced to agree with deterministic QC flags (`FAIL` > `REVIEW` > `PASS`).
+5. **Graceful degradation**: If Ollama is off, deterministic heuristics produce an honest report clearly labeled as heuristic mode.
+
+---
+
+## Project Structure
+
+```
+bioinformatics-analysis/
+├── run.py                      # Web server launcher
+├── requirements.txt            # Python dependencies
+├── pyproject.toml              # Package metadata
+├── app/
+│   ├── main.py                 # FastAPI routes (upload, inspect, runs, downloads, Q&A)
+│   ├── config.py               # Environment settings & tool discovery
+│   ├── core/
+│   │   ├── ingest.py           # File sniffing, checksums, manifest
+│   │   ├── parsers.py          # FASTA/FASTQ/VCF/table streaming parsers
+│   │   ├── stats_utils.py      # Normalization, BH FDR, PCA/PCoA, diversity, N50
+│   │   ├── plotting.py         # Matplotlib/Seaborn figure library
+│   │   └── runner.py           # Run lifecycle + Snakemake orchestration
+│   ├── workflows/              # 6 analysis modules + optional R bridge
+│   ├── llm/                    # Ollama client, self-consistency, planner, interpreter, heuristics
+│   ├── pipeline/
+│   │   ├── Snakefile           # Snakemake DAG definition
+│   │   └── cli_step.py         # CLI entrypoint for each rule
+│   ├── report/                 # HTML & PDF report builders
+│   ├── templates/              # Web UI + HTML report template
+│   └── static/                 # CSS & JS (no CDN dependencies)
+├── examples/generate_demo.py   # Synthetic datasets for all workflows
+├── docs/                       # Architecture, workflows, API, troubleshooting
+└── tests/                      # pytest suite
+```
+
+---
+
+## API Overview
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health` | Tool inventory, Ollama models, workflow catalog |
+| `POST` | `/api/inspect` | Upload files, sniff formats, get LLM/heuristic workflow recommendation (`consult_llm`, `llm_passes`, `llm_model`) |
+| `POST` | `/api/runs` | Launch a run from an inspected batch (`batch_id`, `workflow`, `params`, `inspect_plan`, `llm_options`) |
+| `POST` | `/api/demo?kind=multi\|rnaseq\|amplicon` | Generate demo data and launch a full demo run |
+| `GET` | `/api/runs` / `/api/runs/{id}` | Run history / full result overview |
+| `GET` | `/api/runs/{id}/status` | Live stage and progress polling |
+| `GET` | `/api/runs/{id}/download/pdf` | Download PDF report |
+| `GET` | `/api/runs/{id}/download/html` | Download standalone HTML report |
+| `GET` | `/api/runs/{id}/download/zip` | Download report + figures + tables + inputs |
+| `POST` | `/api/runs/{id}/ask` | Ask the local model a grounded question about the results |
+
+Full details in [docs/API.md](docs/API.md).
+
+---
+
+## Testing
+
+```bash
+pytest -q
+```
+
+Tests generate synthetic FASTQ, FASTA, VCF, count and ASV matrices, execute every workflow, verify figures and tables, and build both HTML and PDF reports.
+
+---
+
+## Limitations & Disclaimer
+
+- BioLens is a **research decision-support tool**, not a clinical diagnostic device.
+- RNA-seq DE uses a practical per-gene dispersion NB-GLM/Welch approach; for publication-grade analyses, follow the report's next steps and confirm with **DESeq2 / edgeR / limma** using your exact experimental design.
+- FASTQ QC streams at most `BIOLENS_MAX_FASTQ_READS` reads per file by default; increase it for full-depth QC.
+- VCF analysis is reference-free summary QC; functional annotation requires VEP/snpEff.
+- Amplicon differential abundance uses Welch + BH on log-CPM; compositional methods (ANCOM-BC, ALDEx2) are recommended as follow-up.
+- Always verify group labels, replicates, batch structure and biological interpretation manually.
+
+---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [MIT](LICENSE).
