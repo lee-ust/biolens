@@ -30,9 +30,12 @@ def run_amplicon_analysis(files: list[dict[str, Any]], run_dir: Path,
     """Alpha/beta diversity and differential abundance for marker-gene profiles."""
     params = params or {}
     run_dir.mkdir(parents=True, exist_ok=True)
-    candidates = [f for f in files if f["kind"] in ("numeric_matrix", "table") and f.get("n_columns", 0) >= 3]
+    candidates = [f for f in files if f["kind"] == "numeric_matrix" and f.get("n_columns", 0) >= 3]
     if not candidates:
-        raise ValueError("No numeric ASV/OTU/taxa abundance matrix found for amplicon analysis")
+        raise ValueError(
+            "No numeric ASV/OTU/taxa abundance matrix detected. Upload a feature × sample abundance "
+            "table (e.g. asv_id plus sample columns); for generic datasets use Exploratory Tabular Analysis."
+        )
     candidates.sort(key=lambda f: f["size_bytes"], reverse=True)
     chosen = candidates[0]
     path = resolve_input(run_dir, chosen)
@@ -81,18 +84,25 @@ def run_amplicon_analysis(files: list[dict[str, Any]], run_dir: Path,
     # Differential abundance between the two largest groups
     group_counts = Counter(groups.values())
     unique_groups = sorted(group_counts, key=lambda g: group_counts[g], reverse=True)
-    g_a, g_b = unique_groups[0], unique_groups[1]
-    cols_a = [c for c in counts.columns if groups[c] == g_a]
-    cols_b = [c for c in counts.columns if groups[c] == g_b]
     norm = np.log2(cpm(counts) + 1)
-    da = []
-    for feature, row in norm.iterrows():
-        t, p = welch_test(row[cols_a].to_numpy(), row[cols_b].to_numpy())
-        da.append((feature, float(row[cols_a].mean() - row[cols_b].mean()), p))
-    da_df = pd.DataFrame(da, columns=["feature", "log2FC", "p_value"]).set_index("feature")
-    da_df["q_value"] = benjamini_hochberg(da_df["p_value"].to_numpy())
-    da_df["significant"] = da_df["q_value"] < 0.05
-    da_df = da_df.sort_values("q_value")
+    single_group = len(unique_groups) < 2
+    if single_group:
+        g_a = g_b = unique_groups[0]
+        da_df = pd.DataFrame(columns=["log2FC", "p_value", "q_value", "significant"])
+        da_df.index.name = "feature"
+    else:
+        g_a, g_b = unique_groups[0], unique_groups[1]
+        cols_a = [c for c in counts.columns if groups[c] == g_a]
+        cols_b = [c for c in counts.columns if groups[c] == g_b]
+        da = []
+        for feature, row in norm.iterrows():
+            t, p = welch_test(row[cols_a].to_numpy(), row[cols_b].to_numpy())
+            da.append((feature, float(row[cols_a].mean() - row[cols_b].mean()), p))
+        da_df = pd.DataFrame(da, columns=["feature", "log2FC", "p_value"]).set_index("feature")
+        da_df["q_value"] = benjamini_hochberg(da_df["p_value"].to_numpy())
+        da_df["significant"] = da_df["q_value"] < 0.05
+        da_df = da_df.sort_values("q_value")
+    comparison_label = f"not performed (single group: {g_a})" if single_group else f"{g_a} vs {g_b}"
 
     result = WorkflowResult("amplicon", "Microbiome Amplicon Profiling (16S/ITS)")
     result.add_summary(
@@ -109,7 +119,7 @@ def run_amplicon_analysis(files: list[dict[str, Any]], run_dir: Path,
         n_samples=len(counts.columns),
         n_features=int(counts.shape[0]),
         groups=dict(group_counts),
-        comparison=f"{g_a} vs {g_b}",
+        comparison=comparison_label,
         mean_observed_features=round(float(alpha["observed_features"].mean()), 2),
         mean_shannon=round(float(alpha["shannon"].mean()), 4),
         mean_simpson=round(float(alpha["simpson"].mean()), 4),
@@ -131,6 +141,11 @@ def run_amplicon_analysis(files: list[dict[str, Any]], run_dir: Path,
     else:
         result.add_flag("pass", "Alpha diversity",
                         f"Shannon diversity ranges from {alpha['shannon'].min():.2f} to {alpha['shannon'].max():.2f}.")
+    if single_group:
+        result.add_flag("warn", "Experimental design",
+                        "Only one sample group was detected, so differential abundance was skipped. "
+                        "Add sample metadata with a group column or explicit group assignments.")
+        result.add_warning("Single-group abundance matrix: alpha/beta diversity reported, differential taxa skipped.")
 
     figures_dir = run_dir / "figures"
     result.add_figure("Alpha Diversity", plotting.plot_alpha_diversity(alpha, figures_dir),
@@ -146,7 +161,7 @@ def run_amplicon_analysis(files: list[dict[str, Any]], run_dir: Path,
     result.add_table("top_taxa_relative_abundance", taxa_table, run_dir,
                      caption="Mean relative abundance (%) of the top 15 features.")
     result.add_table("differential_taxa", da_df, run_dir,
-                     caption=f"Differential abundance ({g_a} vs {g_b}), Welch test + BH FDR.", max_rows=100)
+                     caption=f"Differential abundance ({comparison_label}), Welch test + BH FDR.", max_rows=100)
     result.set_insights_input({
         "assay": "16S/ITS amplicon abundance matrix",
         "n_samples": len(counts.columns),

@@ -57,10 +57,11 @@ Deterministic data (statistics, QC flags) is never delegated to the model, and t
 
 ## Engine fallback
 
-Snakemake is the primary orchestrator. If the Snakemake executable cannot run in a given environment, `RunManager` transparently invokes `app.pipeline.cli_step run`, which executes the exact same `plan → analyze → interpret → report` steps. The engine used is recorded in `engine.json` and shown in the UI and report.
+Snakemake is the primary orchestrator (invoked with `--nolock`; each run owns its directory). If the Snakemake executable cannot run in a given environment, `RunManager` transparently invokes `app.pipeline.cli_step run`, which executes the exact same `plan → analyze → interpret → report` steps. One special case: when Snakemake exits non-zero *after* every rule completed (e.g. `PermissionError` while deleting `.snakemake/locks` on Windows), `RunManager` verifies the deliverables (`done.flag`, `report.pdf`, `report.html`, `results/*.json`, empty `.snakemake/incomplete`) and keeps the outputs, recording the exit detail as a note in `engine.json` instead of repeating the analysis. The engine used is shown in the UI and report.
 
 ## Privacy & safety
 
-- Uploads are sanitized against path traversal (`_safe_rel`), bounded by `MAX_UPLOAD_BYTES` and `MAX_FILES_PER_RUN`, and staged inside the run directory.
+- Uploads are sanitized against path traversal (`_safe_rel`), bounded by `MAX_UPLOAD_BYTES` and `MAX_FILES_PER_RUN`, and staged inside the run directory. `.zip` / `.tar.gz` / `.tgz` archives are expanded by `app/core/archives.py`, which rejects absolute paths, `..` traversal and symlinks, skips nested archives, ignores `__MACOSX`/dot-files, and enforces `MAX_ARCHIVE_BYTES` / `MAX_ARCHIVE_MEMBERS`.
+- Format detection is conservative: only structural content evidence labels a file `fastq` / `fasta` / `vcf` / `gff` / `bed` / `sam`; only omics vocabulary, feature IDs or sample-like count columns label a table `numeric_matrix`. Workflow plans are filtered against the manifest (`filter_workflows`) so the LLM cannot schedule a workflow the data cannot support.
 - The only outbound request is to the local Ollama HTTP endpoint (`OLLAMA_HOST`, default loopback).
 - No telemetry, analytics or external CDN assets are used.

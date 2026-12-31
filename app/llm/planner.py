@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.llm.heuristics import WORKFLOW_CATALOG, heuristic_recommend
+from app.llm.heuristics import WORKFLOW_CATALOG, filter_workflows, heuristic_recommend
 from app.llm.ollama import OllamaClient
 
 SYSTEM_PROMPT = (
@@ -66,18 +66,26 @@ def recommend_workflows(manifest: dict[str, Any], client: OllamaClient | None = 
 
     valid_ids = set(WORKFLOW_CATALOG)
     primary = str(llm_plan.get("primary_workflow", "")).strip().lower()
-    workflows = [str(w).strip().lower() for w in llm_plan.get("workflows", []) if str(w).strip().lower() in valid_ids]
+    raw_llm = llm_plan.get("workflows", [])
+    raw_llm = raw_llm if isinstance(raw_llm, list) else [raw_llm]
+    llm_workflows = [str(w).strip().lower() for w in raw_llm if str(w).strip().lower() in valid_ids]
     if primary not in valid_ids:
         primary = baseline["primary_workflow"]
-    if not workflows:
-        workflows = baseline["workflows"]
-    workflows = list(dict.fromkeys([primary] + workflows))
+    # Ground the LLM's choices in the actual detected file kinds: e.g. an LLM may
+    # not route a plain CSV to RNA-seq when no omics matrix exists.
+    workflows = filter_workflows([primary] + llm_workflows, manifest)
+    if primary not in workflows:
+        primary = baseline["primary_workflow"]
+        workflows = list(dict.fromkeys([primary] + workflows))
     # Always ensure file-type mandated workflows are included (FASTQ/VCF/FASTA must not be skipped)
     for f in manifest.get("files", []):
         mapping = {"fastq": "fastq_qc", "vcf": "dna_vcf", "fasta": "genomics_fasta"}
         required = mapping.get(f["kind"])
         if required and required not in workflows:
             workflows.append(required)
+    workflows = filter_workflows(workflows, manifest) or list(baseline["workflows"])
+    if primary not in workflows:
+        primary = baseline["primary_workflow"]
     try:
         confidence = float(llm_plan.get("confidence", 0.7))
         confidence = max(0.0, min(1.0, confidence))

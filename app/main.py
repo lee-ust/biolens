@@ -16,7 +16,8 @@ from app.config import (
     MAX_FILES_PER_RUN, MAX_UPLOAD_BYTES, STATIC_DIR, TEMPLATES_DIR, UPLOADS_DIR,
     ensure_dirs, tool_inventory,
 )
-from app.core.ingest import build_manifest, sniff_file
+from app.core.archives import expand_archives
+from app.core.ingest import build_manifest, is_internal_upload_path
 from app.core.runner import manager
 from app.llm.heuristics import WORKFLOW_CATALOG
 from app.llm.interpreter import answer_question
@@ -54,6 +55,17 @@ def workflows():
     return WORKFLOW_CATALOG
 
 
+def _cleanup_path(path: Path) -> None:
+    """Best-effort removal that can never mask the original error (e.g. locked temp)."""
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.exists():
+            path.unlink()
+    except BaseException:  # noqa: BLE001
+        pass
+
+
 @app.post("/api/inspect")
 async def inspect_upload(files: list[UploadFile] = File(...), consult_llm: bool = Form(True),
                          llm_passes: int = Form(0), llm_model: str = Form("")):
@@ -68,6 +80,10 @@ async def inspect_upload(files: list[UploadFile] = File(...), consult_llm: bool 
     batch_dir.mkdir(parents=True, exist_ok=True)
     staged: list[tuple[str, Path]] = []
     total = 0
+    limit_text = (
+        f"{MAX_UPLOAD_BYTES / (1024 ** 3):.1f} GB" if MAX_UPLOAD_BYTES >= 1024 ** 3
+        else f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
+    )
     try:
         for upload in files:
             name = (upload.filename or "unnamed").replace("\\", "/").lstrip("/")
@@ -82,13 +98,25 @@ async def inspect_upload(files: list[UploadFile] = File(...), consult_llm: bool 
                         break
                     total += len(chunk)
                     if total > MAX_UPLOAD_BYTES:
-                        raise HTTPException(413, f"Upload exceeds {MAX_UPLOAD_BYTES // (1024*1024)} MB limit")
+                        raise HTTPException(
+                            413,
+                            f"Upload too large: '{safe}' exceeds the {limit_text} limit. "
+                            "Compress it (.gz/.zip), upload a subset, or raise BIOLENS_MAX_UPLOAD_BYTES.",
+                        )
                     out.write(chunk)
             staged.append((safe, dst))
     except HTTPException:
-        shutil.rmtree(batch_dir, ignore_errors=True)
+        _cleanup_path(batch_dir)
         raise
-    manifest = build_manifest(batch_dir, staged)
+    except Exception as exc:  # noqa: BLE001 - surface upload I/O problems as a clean 400
+        _cleanup_path(batch_dir)
+        raise HTTPException(400, f"Upload failed: {exc}") from exc
+
+    # Expand .zip/.tar archives so zipped read sets or tables are analysable directly.
+    expanded, archive_notes = expand_archives(staged, batch_dir)
+    manifest = build_manifest(batch_dir, expanded, persist=False)
+    if archive_notes:
+        manifest["archive_notes"] = archive_notes
     client = OllamaClient(model=llm_model or None, disabled=not consult_llm)
     plan = recommend_workflows(manifest, client, n_passes=passes)
     return {"batch_id": batch_id, "manifest": manifest, "recommendation": plan}
@@ -102,7 +130,12 @@ def create_run(payload: dict[str, Any]):
     batch_dir = UPLOADS_DIR / batch_id
     if not batch_dir.exists():
         raise HTTPException(404, "Upload batch not found or expired")
-    staged = [(str(p.relative_to(batch_dir)), p) for p in sorted(batch_dir.rglob("*")) if p.is_file()]
+    staged = [
+        (str(p.relative_to(batch_dir)).replace("\\", "/"), p)
+        for p in sorted(batch_dir.rglob("*"))
+        if p.is_file()
+        and not is_internal_upload_path(str(p.relative_to(batch_dir)).replace("\\", "/"))
+    ]
     if not staged:
         raise HTTPException(400, "Upload batch contains no files")
     workflow = str(payload.get("workflow", "auto"))
@@ -115,8 +148,11 @@ def create_run(payload: dict[str, Any]):
     llm_options = payload.get("llm_options") or {}
     if not isinstance(llm_options, dict):
         raise HTTPException(400, "llm_options must be an object")
-    run_id = manager.create_run(staged, user_workflow=workflow, params=params,
-                                inspect_plan=inspect_plan, llm_options=llm_options)
+    try:
+        run_id = manager.create_run(staged, user_workflow=workflow, params=params,
+                                    inspect_plan=inspect_plan, llm_options=llm_options)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"run_id": run_id, "status_url": f"/api/runs/{run_id}/status"}
 
 

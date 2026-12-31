@@ -21,7 +21,7 @@ def run_generic_table(files: list[dict[str, Any]], run_dir: Path,
     run_dir.mkdir(parents=True, exist_ok=True)
     candidates = [f for f in files if f["kind"] in ("table", "numeric_matrix")]
     if not candidates:
-        candidates = [f for f in files if f["kind"] in ("csv", "tsv", "txt", "json")]
+        candidates = [f for f in files if f["kind"] in ("csv", "tsv", "txt", "json", "jsonl", "xlsx", "xls")]
     if not candidates:
         raise ValueError("No tabular file found for exploratory analysis")
     candidates.sort(key=lambda f: f["size_bytes"], reverse=True)

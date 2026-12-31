@@ -109,7 +109,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
         result = DISPATCH[workflow](manifest["files"], run_dir, params)
         # Optional R cross-validation for count/abundance matrices
         if workflow in ("rnaseq_de", "amplicon"):
-            candidates = [f for f in manifest["files"] if f["kind"] in ("numeric_matrix", "table")]
+            candidates = [f for f in manifest["files"] if f["kind"] == "numeric_matrix"]
             if candidates:
                 from app.core.parsers import read_count_matrix, resolve_input
                 chosen = sorted(candidates, key=lambda f: f["size_bytes"], reverse=True)[0]

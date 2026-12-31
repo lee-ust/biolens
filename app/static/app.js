@@ -65,6 +65,11 @@ async function loadHealth() {
     s.className = 'chip ' + (h.tools.snakemake ? 'ok' : 'off');
     r.textContent = h.tools.Rscript ? '◉ R available' : '○ R missing';
     r.className = 'chip ' + (h.tools.Rscript ? 'ok' : 'off');
+    if (h.limits && h.limits.max_upload_bytes) {
+      const gb = h.limits.max_upload_bytes / 1073741824;
+      const label = gb >= 1 ? gb.toFixed(gb % 1 ? 1 : 0) + ' GB' : Math.round(h.limits.max_upload_bytes / 1048576) + ' MB';
+      $('uploadHint').textContent = `Any format · gzip/zip auto-detected · up to ${label} per run`;
+    }
     renderGuide();
   } catch (e) { toast('Backend health check failed: ' + e.message); }
 }
@@ -119,7 +124,11 @@ $('btnInspect').onclick = async () => {
 $('btnBackUpload').onclick = () => { showPanel('panel-upload'); setStep(1); };
 
 function renderPlan(manifest, rec) {
-  $('detectedFiles').innerHTML = manifest.files.map(f =>
+  const archiveNotes = manifest.archive_notes || [];
+  $('detectedFiles').innerHTML =
+    archiveNotes.map(n => `<div class="detected-card" style="grid-column:1/-1"><strong>Archive</strong>
+       <div class="meta">${esc(n)}</div></div>`).join('') +
+    manifest.files.map(f =>
     `<div class="detected-card"><strong>${esc(f.name)}</strong>
      <span class="tag ${esc(f.kind)}">${esc(f.kind)}</span>
      <div class="meta">${fmtBytes(f.size_bytes)}${f.n_records ? ' · '+f.n_records.toLocaleString()+' records' : ''}</div>

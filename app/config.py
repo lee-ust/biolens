@@ -31,9 +31,12 @@ LLM_TIMEOUT = int(os.environ.get("BIOLENS_LLM_TIMEOUT", "180"))
 LLM_TEMPERATURE = float(os.environ.get("BIOLENS_LLM_TEMPERATURE", "0.35"))
 LLM_MAX_TOKENS = int(os.environ.get("BIOLENS_LLM_MAX_TOKENS", "1500"))
 
-# Safety caps: protect the local workstation from pathological uploads
-MAX_UPLOAD_BYTES = int(os.environ.get("BIOLENS_MAX_UPLOAD_BYTES", str(512 * 1024 * 1024)))
-MAX_FILES_PER_RUN = int(os.environ.get("BIOLENS_MAX_FILES", "120"))
+# Safety caps: protect the local workstation from pathological uploads.
+# 4 GB default accommodates real sequencing files (a 2M-read FASTQ is ~600 MB).
+MAX_UPLOAD_BYTES = int(os.environ.get("BIOLENS_MAX_UPLOAD_BYTES", str(4 * 1024 ** 3)))
+MAX_ARCHIVE_BYTES = int(os.environ.get("BIOLENS_MAX_ARCHIVE_BYTES", str(8 * 1024 ** 3)))
+MAX_ARCHIVE_MEMBERS = int(os.environ.get("BIOLENS_MAX_ARCHIVE_MEMBERS", "5000"))
+MAX_FILES_PER_RUN = int(os.environ.get("BIOLENS_MAX_FILES", "400"))
 MAX_FASTQ_READS = int(os.environ.get("BIOLENS_MAX_FASTQ_READS", "100000"))
 MAX_TABLE_ROWS = int(os.environ.get("BIOLENS_MAX_TABLE_ROWS", "200000"))
 MATPLOTLIB_DPI = int(os.environ.get("BIOLENS_PLOT_DPI", "130"))

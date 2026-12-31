@@ -81,10 +81,14 @@ def run_rnaseq_counts(files: list[dict[str, Any]], run_dir: Path,
     run_dir.mkdir(parents=True, exist_ok=True)
     candidates = [
         f for f in files
-        if f["kind"] in ("numeric_matrix", "table") and f.get("n_columns", 0) >= 3
+        if f["kind"] == "numeric_matrix" and f.get("n_columns", 0) >= 3
     ]
     if not candidates:
-        raise ValueError("No suitable numeric count matrix found for RNA-seq DE analysis")
+        raise ValueError(
+            "No numeric feature × sample count matrix detected. Upload a CSV/TSV with a feature "
+            "column (e.g. gene_id) plus at least two sample columns; for generic datasets use "
+            "Exploratory Tabular Analysis instead."
+        )
     candidates.sort(key=lambda f: f["size_bytes"], reverse=True)
     chosen = candidates[0]
     matrix_path = resolve_input(run_dir, chosen)
@@ -175,6 +179,41 @@ def run_rnaseq_counts(files: list[dict[str, Any]], run_dir: Path,
 
     # Differential expression: choose the two largest groups if >2 groups present
     unique_groups = sorted(group_counts, key=lambda g: group_counts[g], reverse=True)
+    if len(unique_groups) < 2:
+        result.add_flag("warn", "Experimental design",
+                        "Only one sample group was detected, so differential expression was skipped. "
+                        "Add a metadata file with a group column or explicit group assignments.")
+        result.add_warning(
+            "Single-group matrix: DE testing skipped; QC, PCA, correlation and normalized counts are still reported."
+        )
+        result.add_metric(
+            comparison="not performed (single group)",
+            test_method="not performed",
+            n_significant=0,
+            n_upregulated=0,
+            n_downregulated=0,
+            top_upregulated=[],
+            top_downregulated=[],
+        )
+        result.add_table("normalized_counts", norm_log.round(3), run_dir,
+                         caption="Size-factor normalized log2 expression matrix.", max_rows=60)
+        result.set_insights_input({
+            "assay": "RNA-seq count matrix",
+            "n_samples": len(filtered.columns),
+            "n_features": n_features,
+            "groups": dict(group_counts),
+            "comparison": "not performed (only one group detected)",
+            "library_size_cv": round(cv_lib, 3),
+            "pca_variance": pca_res.get("explained_variance_ratio", []),
+            "n_significant": 0,
+            "n_upregulated": 0,
+            "n_downregulated": 0,
+            "top_upregulated": [],
+            "top_downregulated": [],
+            "quality_flags": result.data["quality_flags"],
+            "warnings": result.data["warnings"],
+        })
+        return result.save(run_dir)
     if len(unique_groups) > 2:
         result.add_warning(
             f"More than two groups detected ({unique_groups}); pairwise DE performed on the two largest groups: "
@@ -263,9 +302,35 @@ def run_rnaseq_counts(files: list[dict[str, Any]], run_dir: Path,
     return result.save(run_dir)
 
 
+
+def _empty_fastq_row(f: dict[str, Any], note: str = "") -> dict[str, Any]:
+    return {
+        "file": f.get("name", "unknown"),
+        "reads_analyzed": 0,
+        "total_reads_in_file": f.get("n_records"),
+        "mean_length_bp": 0.0,
+        "min_length_bp": 0,
+        "max_length_bp": 0,
+        "mean_phred_q": 0.0,
+        "q20_pct": 0.0,
+        "q30_pct": 0.0,
+        "gc_pct": 0.0,
+        "n_pct": 0.0,
+        "duplicate_pct": 0.0,
+        "adapter_hit_pct": 0.0,
+        "top_overrepresented_seq": "",
+        "parse_note": note,
+    }
+
+
 def run_fastq_qc(files: list[dict[str, Any]], run_dir: Path,
                  params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Streaming per-file FASTQ quality control (no external Java/FastQC needed)."""
+    """Streaming per-file FASTQ quality control (no external Java/FastQC needed).
+
+    Tolerant of real-world files: truncated tails, wrapped records, blank lines
+    and a repeated header on the '+' line are handled; a broken file is recorded
+    as a warning row instead of aborting the whole workflow.
+    """
     params = params or {}
     run_dir.mkdir(parents=True, exist_ok=True)
     fastq_files = [f for f in files if f["kind"] == "fastq"]
@@ -273,61 +338,90 @@ def run_fastq_qc(files: list[dict[str, Any]], run_dir: Path,
         raise ValueError("No FASTQ files found for read QC")
     max_reads = int(params.get("max_reads", MAX_FASTQ_READS))
     adapters = ("AGATCGGAAGAGC", "CTGTCTCTTATA", "ATCACGATG")
-    per_file_rows = []
+    per_file_rows: list[dict[str, Any]] = []
     all_quality: list[list[float]] = []
     global_gc_sums: Counter[int] = Counter()
     global_gc_counts: Counter[int] = Counter()
     all_lengths: list[int] = []
+    parse_issues: list[str] = []
+    truncated_total = malformed_total = skipped_total = 0
 
     for f in fastq_files:
-        path = resolve_input(run_dir, f)
         q_sums: Counter[int] = Counter()
         q_counts: Counter[int] = Counter()
         gc_sums: Counter[int] = Counter()
+        gc_counts: Counter[int] = Counter()
         base_counts: Counter[str] = Counter()
         lengths: list[int] = []
-        seen: set[str] = set()
+        unique_seen: set[str] = set()
+        unique_checked = 0
         total_bases = 0
         q20 = q30 = 0
         adapter_hits = 0
         n_reads = 0
-        seq_sample = Counter()
+        seq_sample: Counter[str] = Counter()
+        stats: dict[str, int] = {}
 
-        for header, seq, qual in iter_fastq(path, max_reads=max_reads):
-            n_reads += 1
-            lengths.append(len(seq))
-            if len(seen) < 20000:
-                seen.add(seq)
+        try:
+            path = resolve_input(run_dir, f)
+        except Exception as exc:  # noqa: BLE001
+            parse_issues.append(f"{f.get('name')}: {exc}")
+            per_file_rows.append(_empty_fastq_row(f, "input not found"))
+            continue
+
+        try:
+            for header, seq, qual in iter_fastq(path, max_reads=max_reads, stats=stats):
+                n_reads += 1
+                lengths.append(len(seq))
+                if unique_checked < 20000:
+                    unique_checked += 1
+                    unique_seen.add(seq)
                 if n_reads <= 20000:
                     seq_sample[seq[:60]] += 1
-            seq_up = seq.upper()
-            for base in seq_up:
-                base_counts[base] += 1
-            total_bases += len(seq_up)
-            if any(ad in seq_up for ad in adapters):
-                adapter_hits += 1
-            for pos, q_char in enumerate(qual):
-                q = ord(q_char) - 33
-                q_sums[pos] += q
-                q_counts[pos] += 1
-                if q >= 20:
-                    q20 += 1
-                if q >= 30:
-                    q30 += 1
-            for pos in range(0, len(seq_up), 4):
-                window = seq_up[pos:pos + 4]
-                gc = (window.count("G") + window.count("C")) / len(window) * 100.0
-                gc_sums[pos // 4] += gc
-                global_gc_sums[pos // 4] += gc
-                global_gc_counts[pos // 4] += 1
+                seq_up = seq.upper()
+                for base in seq_up:
+                    base_counts[base] += 1
+                total_bases += len(seq_up)
+                if any(ad in seq_up for ad in adapters):
+                    adapter_hits += 1
+                for pos, q_char in enumerate(qual):
+                    q = ord(q_char) - 33
+                    if q < 0:
+                        q = 0
+                    q_sums[pos] += q
+                    q_counts[pos] += 1
+                    if q >= 20:
+                        q20 += 1
+                    if q >= 30:
+                        q30 += 1
+                for pos in range(0, len(seq_up), 4):
+                    window = seq_up[pos:pos + 4]
+                    if not window:
+                        continue
+                    gc = (window.count("G") + window.count("C")) / len(window) * 100.0
+                    bucket = pos // 4
+                    gc_sums[bucket] += gc
+                    gc_counts[bucket] += 1
+                    global_gc_sums[bucket] += gc
+                    global_gc_counts[bucket] += 1
+        except Exception as exc:  # noqa: BLE001 - keep other files usable
+            parse_issues.append(f"{f.get('name')}: {type(exc).__name__}: {exc}")
+
+        truncated_total += int(stats.get("truncated_records", 0))
+        malformed_total += int(stats.get("malformed_records", 0))
+        skipped_total += int(stats.get("skipped_lines", 0))
+        if n_reads == 0:
+            parse_issues.append(f"{f.get('name')}: no readable FASTQ records")
+            per_file_rows.append(_empty_fastq_row(f, "no readable records"))
+            continue
 
         mean_q = float(sum(q_sums.values()) / max(1, sum(q_counts.values())))
         max_len = max(q_counts) if q_counts else 0
         per_base_q = [round(q_sums[i] / q_counts[i], 2) for i in range(max_len) if q_counts.get(i)]
-        per_base_gc = [round(gc_sums[i] / max(1, n_reads), 2) for i in range(max(int(max_len / 4), 1))]
+        per_base_gc = [round(gc_sums[i] / gc_counts[i], 2) for i in sorted(gc_counts) if gc_counts[i]]
         gc_pct = 100.0 * (base_counts["G"] + base_counts["C"]) / max(1, total_bases)
         n_pct = 100.0 * base_counts["N"] / max(1, total_bases)
-        dup_pct = 100.0 * (1 - len(seen) / max(1, n_reads))
+        dup_pct = 100.0 * (1 - len(unique_seen) / max(1, unique_checked))
         all_quality.append(per_base_q)
         all_lengths.extend(lengths)
 
@@ -346,50 +440,71 @@ def run_fastq_qc(files: list[dict[str, Any]], run_dir: Path,
             "duplicate_pct": round(dup_pct, 2),
             "adapter_hit_pct": round(100.0 * adapter_hits / max(1, n_reads), 2),
             "top_overrepresented_seq": seq_sample.most_common(1)[0][0][:40] if seq_sample else "",
+            "parse_note": "",
         })
 
     df = pd.DataFrame(per_file_rows)
+    valid = df[df["reads_analyzed"] > 0]
     agg_q = [round(float(np.mean([q[i] for q in all_quality if i < len(q)])), 2)
              for i in range(max((len(q) for q in all_quality), default=0))]
     agg_gc = [round(global_gc_sums[i] / global_gc_counts[i], 2)
-              for i in sorted(global_gc_counts)]
-    mean_q = float(df["mean_phred_q"].mean())
-    mean_gc = float(df["gc_pct"].mean())
-    mean_dup = float(df["duplicate_pct"].mean())
+              for i in sorted(global_gc_counts) if global_gc_counts[i]]
+    total_reads = int(df["reads_analyzed"].sum()) if "reads_analyzed" in df else 0
+    if valid.empty:
+        mean_q = mean_gc = mean_dup = mean_q30 = max_adapter = max_n = 0.0
+    else:
+        mean_q = float(valid["mean_phred_q"].mean())
+        mean_gc = float(valid["gc_pct"].mean())
+        mean_q30 = float(valid["q30_pct"].mean())
+        mean_dup = float(valid["duplicate_pct"].mean())
+        max_adapter = float(valid["adapter_hit_pct"].max())
+        max_n = float(valid["n_pct"].max())
 
     result = WorkflowResult("fastq_qc", "FASTQ Read Quality Control")
     result.add_summary(
         **{
             "FASTQ files": len(fastq_files),
-            "Reads analyzed": int(df["reads_analyzed"].sum()),
+            "Reads analyzed": total_reads,
             "Mean Phred Q": round(mean_q, 2),
             "Mean GC (%)": round(mean_gc, 2),
         }
     )
     result.add_metric(
         per_file=per_file_rows,
-        reads_analyzed=int(df["reads_analyzed"].sum()),
+        reads_analyzed=total_reads,
         mean_phred_q=round(mean_q, 2),
         mean_gc_pct=round(mean_gc, 2),
-        mean_q30_pct=round(float(df["q30_pct"].mean()), 2),
+        mean_q30_pct=round(mean_q30, 2),
         mean_duplicate_pct=round(mean_dup, 2),
-        max_adapter_hit_pct=round(float(df["adapter_hit_pct"].max()), 2),
+        max_adapter_hit_pct=round(max_adapter, 2),
+        parse_issues=parse_issues,
     )
-    if mean_q < 28:
-        result.add_flag("warn", "Base quality", f"Mean Phred Q is {mean_q:.1f} (<28); consider quality trimming.")
+    if total_reads == 0:
+        result.add_flag("fail", "Readable reads",
+                        "No readable FASTQ records were found in the uploaded files; check the format or upload complete files.")
     else:
-        result.add_flag("pass", "Base quality", f"Mean Phred Q is {mean_q:.1f} — high base-call accuracy.")
-    if mean_dup > 30:
-        result.add_flag("warn", "Sequence duplication",
-                        f"Estimated duplicate rate {mean_dup:.1f}% suggests PCR over-amplification or high-depth amplicon data.")
-    else:
-        result.add_flag("pass", "Sequence duplication", f"Estimated duplicate rate {mean_dup:.1f}% is acceptable.")
-    if float(df["adapter_hit_pct"].max()) > 5:
-        result.add_flag("warn", "Adapter contamination",
-                        f"Adapter motifs detected in up to {df['adapter_hit_pct'].max():.1f}% of reads; trim adapters before alignment.")
-    if float(df["n_pct"].max()) > 1:
-        result.add_flag("warn", "Ambiguous bases",
-                        f"N content up to {df['n_pct'].max():.2f}% in one or more files.")
+        if mean_q < 28:
+            result.add_flag("warn", "Base quality", f"Mean Phred Q is {mean_q:.1f} (<28); consider quality trimming.")
+        else:
+            result.add_flag("pass", "Base quality", f"Mean Phred Q is {mean_q:.1f} — high base-call accuracy.")
+        if mean_dup > 30:
+            result.add_flag("warn", "Sequence duplication",
+                            f"Estimated duplicate rate {mean_dup:.1f}% suggests PCR over-amplification or high-depth amplicon data.")
+        else:
+            result.add_flag("pass", "Sequence duplication", f"Estimated duplicate rate {mean_dup:.1f}% is acceptable.")
+        if max_adapter > 5:
+            result.add_flag("warn", "Adapter contamination",
+                            f"Adapter motifs detected in up to {max_adapter:.1f}% of reads; trim adapters before alignment.")
+        if max_n > 1:
+            result.add_flag("warn", "Ambiguous bases",
+                            f"N content up to {max_n:.2f}% in one or more files.")
+    if parse_issues:
+        result.add_flag("warn", "FASTQ parsing",
+                        f"{len(parse_issues)} file/record issue(s) tolerated: " + "; ".join(parse_issues[:3]))
+    if truncated_total or malformed_total or skipped_total:
+        result.add_flag("info", "FASTQ resilience",
+                        f"Tolerated {truncated_total} truncated record(s), {malformed_total} malformed record(s) "
+                        f"and {skipped_total} stray line(s) without aborting the analysis.")
 
     result.add_table("fastq_qc_summary", df, run_dir,
                      caption="Per-file read QC metrics (streaming sample capped for runtime).")
@@ -400,12 +515,13 @@ def run_fastq_qc(files: list[dict[str, Any]], run_dir: Path,
     result.set_insights_input({
         "assay": "FASTQ raw reads",
         "n_files": len(fastq_files),
-        "reads_analyzed": int(df["reads_analyzed"].sum()),
+        "reads_analyzed": total_reads,
         "mean_phred_q": round(mean_q, 2),
         "mean_gc_pct": round(mean_gc, 2),
-        "mean_q30_pct": round(float(df["q30_pct"].mean()), 2),
+        "mean_q30_pct": round(mean_q30, 2),
         "mean_duplicate_pct": round(mean_dup, 2),
-        "max_adapter_hit_pct": round(float(df["adapter_hit_pct"].max()), 2),
+        "max_adapter_hit_pct": round(max_adapter, 2),
+        "parse_issues": parse_issues[:5],
         "quality_flags": result.data["quality_flags"],
         "warnings": result.data["warnings"],
     })

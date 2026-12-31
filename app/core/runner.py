@@ -14,8 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from app.config import BASE_DIR, PIPELINE_DIR, RUNS_DIR, ensure_dirs, snakemake_executable
-from app.core.ingest import build_manifest
-from app.llm.heuristics import WORKFLOW_CATALOG, heuristic_recommend
+from app.core.archives import expand_archives
+from app.core.ingest import build_manifest, is_internal_upload_path
+from app.llm.heuristics import (
+    WORKFLOW_CATALOG,
+    filter_workflows,
+    heuristic_recommend,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,6 +30,50 @@ def _safe_rel(name: str) -> str:
     cleaned = name.replace("\\", "/").lstrip("/")
     parts = [p for p in cleaned.split("/") if p not in (".", "..")]
     return "/".join(parts) or "unnamed"
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Hard-link staged inputs when possible (large FASTQs), else copy."""
+    try:
+        if dst.exists():
+            dst.unlink()
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _dag_outputs_complete(run_dir: Path) -> bool:
+    """True when every Snakemake rule produced its final outputs.
+
+    Snakemake on Windows can exit non-zero while releasing its working-directory
+    lock *after* the DAG completed (``shutil.rmtree(.snakemake/locks)`` raises
+    ``PermissionError``). The outputs are valid in that case, so this checks the
+    real deliverables plus an empty ``.snakemake/incomplete`` marker directory.
+    """
+    if not (run_dir / "done.flag").exists():
+        return False
+    if not ((run_dir / "report.pdf").exists() and (run_dir / "report.html").exists()):
+        return False
+    results_dir = run_dir / "results"
+    if not results_dir.is_dir() or not any(results_dir.glob("*.json")):
+        return False
+    incomplete = run_dir / ".snakemake" / "incomplete"
+    if incomplete.is_dir() and any(incomplete.iterdir()):
+        return False
+    return True
+
+
+def _snakemake_error_note(run_dir: Path) -> str:
+    """Pick the last meaningful error line from snakemake.log for provenance."""
+    log_path = run_dir / "snakemake.log"
+    try:
+        lines = [ln.strip() for ln in log_path.read_text(encoding="utf-8", errors="replace").splitlines()]
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if line and ("Error" in line or "error" in line or "Exception" in line):
+            return line[:300]
+    return ""
 
 
 class RunManager:
@@ -45,18 +94,35 @@ class RunManager:
 
         staged: list[tuple[str, Path]] = []
         for rel_name, src in files:
+            if is_internal_upload_path(rel_name):
+                continue
             safe_name = _safe_rel(rel_name)
             dst = inputs_dir / safe_name
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            _link_or_copy(src, dst)
             staged.append((safe_name, dst))
+        if not staged:
+            raise ValueError("No usable input files were provided")
+        # Expand archives that were not already expanded during inspection
+        staged, archive_notes = expand_archives(staged, inputs_dir)
 
         manifest = build_manifest(run_dir, staged)
+        if archive_notes:
+            manifest["archive_notes"] = archive_notes
+            payload = json.dumps(manifest, indent=2, ensure_ascii=False)
+            (run_dir / "manifest.json").write_text(payload, encoding="utf-8")
+            (inputs_dir / "manifest.json").write_text(payload, encoding="utf-8")
         baseline = heuristic_recommend(manifest)
         if user_workflow and user_workflow in WORKFLOW_CATALOG:
             workflows = list(dict.fromkeys([user_workflow] + baseline["workflows"]))
         else:
-            workflows = baseline["workflows"]
+            # Prefer the validated inspector/LLM plan when present so the
+            # pipeline runs exactly the workflows the user was shown.
+            planned = filter_workflows(
+                (inspect_plan or {}).get("workflows") if isinstance(inspect_plan, dict) else None,
+                manifest,
+            )
+            workflows = planned or list(baseline["workflows"])
         params = params or {}
         opts = llm_options or {}
         safe_options = {
@@ -110,6 +176,7 @@ class RunManager:
     def _execute(self, run_dir: Path, config: dict[str, Any]) -> None:
         snakemake = snakemake_executable()
         engine = "snakemake"
+        note = ""
         # Record the engine before the report step runs so PDF provenance is accurate.
         self._write_engine(run_dir, "snakemake" if snakemake else "direct_python")
         try:
@@ -123,6 +190,10 @@ class RunManager:
                     "--rerun-incomplete",
                     "--rerun-triggers", "mtime",
                     "--shared-fs-usage", "persistence", "sources",
+                    # Each run owns its working directory and only one Snakemake
+                    # process touches it; locking adds nothing but breaks on
+                    # Windows when the lock folder cannot be deleted at exit.
+                    "--nolock",
                 ]
                 self._write_status(run_dir, "running", "Executing Snakemake DAG", 10)
                 env = os.environ.copy()
@@ -150,13 +221,22 @@ class RunManager:
                     rc = proc.wait(timeout=5400)
                     with self._lock:
                         self._active.pop(run_dir.name, None)
+                note = ""
                 if rc != 0 or not (run_dir / "done.flag").exists():
-                    raise RuntimeError(f"Snakemake exited with code {rc}; see snakemake.log")
+                    if _dag_outputs_complete(run_dir):
+                        # All rules finished; only Snakemake's own shutdown
+                        # (lock cleanup on Windows) failed. Keep the outputs
+                        # instead of re-running the whole pipeline.
+                        detail = _snakemake_error_note(run_dir)
+                        note = f"Snakemake exited with code {rc} during shutdown after all rules completed; outputs verified." + (f" ({detail})" if detail else "")
+                        engine = "snakemake"
+                    else:
+                        raise RuntimeError(f"Snakemake exited with code {rc}; see snakemake.log")
             else:
                 engine = "direct_python"
                 self._run_direct(run_dir)
             self._write_status(run_dir, "completed", "Analysis and report are ready", 100)
-            self._write_engine(run_dir, engine)
+            self._write_engine(run_dir, engine, note)
         except Exception as exc:  # noqa: BLE001
             if engine == "snakemake":
                 # Transparent fallback: direct orchestration still runs the exact same CLI steps
@@ -278,7 +358,10 @@ class RunManager:
                 "progress": st.get("progress", 0),
                 "updated_at": st.get("updated_at", 0),
                 "primary_workflow": plan.get("primary_workflow"),
-                "n_files": sum(1 for _ in (d / "inputs").glob("*")) if (d / "inputs").exists() else 0,
+                "n_files": sum(
+                    1 for p in (d / "inputs").rglob("*")
+                    if p.is_file() and not is_internal_upload_path(str(p.relative_to(d / "inputs")).replace("\\", "/"))
+                ) if (d / "inputs").exists() else 0,
                 "has_pdf": (d / "report.pdf").exists(),
             })
         return runs

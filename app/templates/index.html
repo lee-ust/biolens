@@ -77,11 +77,11 @@
 
       <!-- STEP 1 -->
       <div class="card" id="panel-upload">
-        <div class="card-head"><h2>① Upload Files</h2><span class="muted small">Any format · gzip supported · up to 512 MB</span></div>
+        <div class="card-head"><h2>① Upload Files</h2><span class="muted small" id="uploadHint">Any format · gzip/zip supported · large files welcome</span></div>
         <div class="dropzone" id="dropzone">
           <div class="drop-icon">⌬</div>
           <div class="drop-title">Drag &amp; drop sequencing files or tables here</div>
-          <div class="drop-sub">FASTQ (.fq/.fastq/.gz) · FASTA (.fa/.fna/.fasta) · VCF · CSV / TSV / Excel · GFF / BED</div>
+          <div class="drop-sub">FASTQ (.fq/.fastq/.gz) · FASTA (.fa/.fna/.fasta) · VCF · CSV / TSV / Excel · GFF / BED · ZIP / TAR archives</div>
           <button class="btn btn-primary" id="btnPick">Browse Files</button>
           <input type="file" id="fileInput" multiple hidden>
         </div>

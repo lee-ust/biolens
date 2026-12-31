@@ -8,15 +8,17 @@ Returns version, discovered executables (`python`, `snakemake`, `Rscript`, `olla
 
 ## `POST /api/inspect`
 Multipart form: `files` (one or more files), `consult_llm` (bool, default `true`), `llm_passes` (1–5, default `3` when omitted), `llm_model` (optional installed Ollama model name).
-Stages files into `data/uploads/<batch_id>/`, sniffs formats, and returns:
+Stages files into `data/uploads/<batch_id>/`, expands `.zip` / `.tar.gz` / `.tgz` archives, sniffs formats conservatively (compression detected by magic bytes; tables only become `numeric_matrix` with omics evidence), and returns:
 ```json
 {
   "batch_id": "batch_ab12cd34ef",
-  "manifest": {"n_files": 2, "detected_kinds": ["numeric_matrix", "table"], "files": [...]},
+  "manifest": {"n_files": 2, "detected_kinds": ["numeric_matrix", "table"], "files": [...],
+               "archive_notes": ["Expanded 'reads.zip' into 12 file(s)."]},
   "recommendation": {"primary_workflow": "rnaseq_de", "workflows": [...],
                      "rationale": "...", "confidence": 0.85, "source": "llm"}
 }
 ```
+`recommendation.workflows` is always filtered to workflows supported by the detected kinds (e.g. a `table` never yields `rnaseq_de`). Files larger than `BIOLENS_MAX_UPLOAD_BYTES` (default 4 GB) are rejected with HTTP 413 and a human-readable limit message; the partial batch directory is cleaned up.
 
 ## `POST /api/runs`
 JSON body:
@@ -24,7 +26,7 @@ JSON body:
 {"batch_id": "batch_ab12cd34ef", "workflow": "auto", "params": {"min_count": 10, "lfc_threshold": 1.0},
  "inspect_plan": {...}, "llm_options": {"consult_llm": true, "llm_passes": 3, "llm_model": null}}
 ```
-`workflow` may be `"auto"` or any workflow ID from `/api/workflows`. Passing `inspect_plan` (the `recommendation` object from `/api/inspect`) lets the pipeline reuse the multi-pass LLM plan instead of voting again. Returns `{"run_id": "...", "status_url": "..."}`.
+`workflow` may be `"auto"` or any workflow ID from `/api/workflows`. Passing `inspect_plan` (the `recommendation` object from `/api/inspect`) lets the pipeline reuse the multi-pass LLM plan instead of voting again; the requested workflows are re-filtered against the run manifest so unsupported workflows are dropped, falling back to the deterministic baseline if nothing remains. Returns `{"run_id": "...", "status_url": "..."}`; `400` if no usable input files were supplied. `GET /api/runs/{id}` reports `engine` (`snakemake`, `direct_python` or `direct_python_fallback`) and any shutdown note recorded in `engine.json`.
 
 ## `POST /api/demo`
 Optional query parameter `kind` = `multi` (default), `rnaseq`, or `amplicon`. Generates synthetic data and launches a full demo run.

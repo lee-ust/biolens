@@ -42,17 +42,63 @@ WORKFLOW_CATALOG = {
 }
 
 
+TABULAR_KINDS = {"numeric_matrix", "table", "csv", "tsv", "txt", "json", "jsonl", "xlsx", "xls"}
+
+_AMP_TOKENS = {
+    "asv", "asvs", "otu", "otus", "taxa", "taxon", "taxonomy", "phylum", "genus", "species",
+    "amplicon", "microbiome", "metagenome", "metagenomic", "metagenomics", "silva", "unite", "16s", "18s",
+}
+_RNA_TOKENS = {
+    "gene", "genes", "geneid", "transcript", "transcripts", "ensembl", "ensg", "ensmusg", "enst",
+    "rnaseq", "htseq", "featurecounts", "counts", "count", "tpm", "fpkm", "rpkm", "expression",
+    "expr", "deseq", "edger",
+}
+# Which detected file kinds can legitimately feed each workflow.
+_WORKFLOW_KIND_REQUIREMENTS: dict[str, set[str]] = {
+    "fastq_qc": {"fastq"},
+    "dna_vcf": {"vcf"},
+    "genomics_fasta": {"fasta"},
+    "rnaseq_de": {"numeric_matrix"},
+    "amplicon": {"numeric_matrix"},
+    "generic_table": TABULAR_KINDS,
+}
+
+
+def _name_tokens(text: str) -> set[str]:
+    import re
+    spaced = re.sub(r"[^0-9A-Za-z]+", " ", str(text))
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", spaced)
+    return {tok.lower() for tok in spaced.split() if tok}
+
+
 def _matrix_hint(files: list[dict[str, Any]]) -> str | None:
+    """Only a confirmed numeric_matrix with omics vocabulary maps to an omics workflow."""
     for f in files:
-        if f["kind"] in ("numeric_matrix", "table"):
-            header = " ".join(str(c).lower() for c in f.get("header", []))
-            name = f["name"].lower()
-            blob = header + " " + name
-            if any(k in blob for k in ("asv", "otu", "phylum", "genus", "taxon", "16s", "its", "microbiome", "metagenom")):
-                return "amplicon"
-            if any(k in blob for k in ("gene", "transcript", "count", "rnaseq", "rna_seq", "expr", "tpm", "fpkm")):
-                return "rnaseq_de"
+        if f.get("kind") != "numeric_matrix":
+            continue
+        tokens: set[str] = set(_name_tokens(f.get("name", "")))
+        for col in f.get("header", []) or []:
+            tokens |= _name_tokens(col)
+        if tokens & _AMP_TOKENS:
+            return "amplicon"
+        if tokens & _RNA_TOKENS:
+            return "rnaseq_de"
     return None
+
+
+def filter_workflows(workflows: list[str] | None, manifest: dict[str, Any]) -> list[str]:
+    """Drop workflow IDs that are not supported by the manifest's detected file kinds."""
+    kinds = {f.get("kind") for f in manifest.get("files", [])}
+    out: list[str] = []
+    for wf in workflows or []:
+        key = str(wf).strip().lower()
+        if key not in WORKFLOW_CATALOG or key in out:
+            continue
+        required = _WORKFLOW_KIND_REQUIREMENTS.get(key)
+        if required and not (kinds & required):
+            continue
+        out.append(key)
+    return out
 
 
 def heuristic_recommend(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -66,20 +112,13 @@ def heuristic_recommend(manifest: dict[str, Any]) -> dict[str, Any]:
         workflows.append("dna_vcf")
     if kinds.get("fasta"):
         workflows.append("genomics_fasta")
-    matrix_hint = _matrix_hint(files)
-    if kinds.get("numeric_matrix") or kinds.get("table"):
-        workflows.append(matrix_hint or "rnaseq_de")
-        if matrix_hint is None and kinds.get("numeric_matrix"):
-            # Also offer exploratory profiling as secondary context
-            if "generic_table" not in workflows:
-                workflows.append("generic_table")
+    matrix_hint = None
+    if kinds.get("numeric_matrix"):
+        matrix_hint = _matrix_hint(files)
+        # A numeric matrix without gene/OTU vocabulary is generic data, never RNA-seq.
+        workflows.append(matrix_hint or "generic_table")
     if not workflows:
-        if kinds.get("csv") or kinds.get("tsv") or kinds.get("json") or kinds.get("txt"):
-            workflows.append("generic_table")
-        elif kinds.get("bam"):
-            workflows.append("dna_vcf")
-        else:
-            workflows.append("generic_table")
+        workflows.append("generic_table")
 
     primary = workflows[0]
     reasons = {
@@ -88,7 +127,7 @@ def heuristic_recommend(manifest: dict[str, Any]) -> dict[str, Any]:
         "dna_vcf": "VCF variant calls detected; variant classification and quality metrics are applicable.",
         "amplicon": "Abundance table with marker-gene/taxonomic vocabulary matches 16S/ITS amplicon profiling.",
         "genomics_fasta": "FASTA sequence/assembly detected; contiguity and composition QC is applicable.",
-        "generic_table": "Generic tabular input; exploratory profiling is the safest starting point.",
+        "generic_table": "Tabular input without sequencing/omics signatures; exploratory profiling is the appropriate analysis.",
     }
     param_hints = {}
     if primary == "rnaseq_de":
@@ -97,7 +136,7 @@ def heuristic_recommend(manifest: dict[str, Any]) -> dict[str, Any]:
         "primary_workflow": primary,
         "workflows": workflows,
         "rationale": reasons.get(primary, ""),
-        "confidence": 0.72 if matrix_hint else 0.65,
+        "confidence": 0.78 if matrix_hint else 0.7,
         "params": param_hints,
         "source": "deterministic_heuristic",
         "detected_kinds": dict(kinds),

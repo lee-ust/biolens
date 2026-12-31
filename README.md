@@ -10,7 +10,7 @@ Everything runs **locally**. No sequencing data leaves your machine.
 
 | Capability | Details |
 |---|---|
-| **Universal upload** | FASTQ / FASTQ.gz, FASTA / FASTA.gz, VCF, CSV, TSV, Excel, JSON, GFF, BED, SAM, or arbitrary files; drag-and-drop, gzip-aware content sniffing, SHA-256 provenance |
+| **Universal upload** | FASTQ / FASTA / VCF / CSV / TSV / Excel / JSON / GFF / BED / SAM — plain, gzip/bzip2/xz-compressed (detected by magic bytes, extension optional), or inside `.zip` / `.tar.gz` / `.tgz` archives that are expanded automatically; drag-and-drop, conservative content sniffing, SHA-256 provenance |
 | **6 analysis workflows** | RNA-seq differential expression, FASTQ read QC, DNA-seq VCF variant analysis, 16S/ITS microbiome profiling, genome/assembly QC, generic tabular EDA. Multiple workflows can run in a single combined run. |
 | **AI decision support** | Local Qwen 4B via Ollama plans workflows and writes grounded interpretation with **3-pass self-consistency + synthesis** (trading time for accuracy on a small model), QC verdict guardrails, and interactive Q&A about your results |
 | **Real pipeline engine** | Snakemake DAG (`ingest → plan → analyze → interpret → report`) with per-rule CLI steps, live progress, logs and transparent direct-execution fallback |
@@ -76,7 +76,9 @@ python -m app.pipeline.cli_step run --run-dir data/runs/my_run
 | `BIOLENS_OLLAMA_MODEL` | `qwen3.5:4b` | Preferred model (auto-falls back to any installed Qwen) |
 | `BIOLENS_LLM_PASSES` | `3` | Independent LLM passes for self-consistency |
 | `BIOLENS_LLM_TIMEOUT` | `180` | Seconds per Ollama request |
-| `BIOLENS_MAX_UPLOAD_BYTES` | `536870912` | Upload size cap (512 MB) |
+| `BIOLENS_MAX_UPLOAD_BYTES` | `4294967296` | Upload size cap (4 GB) |
+| `BIOLENS_MAX_ARCHIVE_BYTES` | `8589934592` | Max total bytes extracted from uploaded archives (8 GB) |
+| `BIOLENS_MAX_ARCHIVE_MEMBERS` | `5000` | Max number of files extracted from uploaded archives |
 | `BIOLENS_MAX_FASTQ_READS` | `100000` | Reads streamed per FASTQ file for QC |
 | `BIOLENS_DATA_DIR` | `./data` | Where runs and uploads are stored |
 | `BIOLENS_HOST` / `BIOLENS_PORT` | `127.0.0.1` / `8765` | Web server bind address |
@@ -95,6 +97,20 @@ python -m app.pipeline.cli_step run --run-dir data/runs/my_run
 | `generic_table` | Any CSV/TSV/Excel/JSON | Schema/cardinality/missingness, numeric distributions, PCA, Isolation Forest outlier screening |
 
 See [docs/WORKFLOWS.md](docs/WORKFLOWS.md) for statistical methods and caveats, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the pipeline design.
+
+---
+
+## File Detection & Robustness
+
+Real-world files rarely match textbook examples, so BioLens is deliberately conservative when guessing and tolerant when parsing:
+
+- **Content beats file name.** Only files whose *contents* look like sequencing data (a real FASTQ header/`+`/sequence/quality pattern, `##fileformat=VCF`, GFF/BED/SAM columns, `>` FASTA headers) are labelled `fastq` / `fasta` / `vcf` / `gff` / `bed` / `sam`. A `.fastq` file full of garbage is reported as `unknown` instead of being forced through the FASTQ pipeline.
+- **Tabular data is not assumed to be omics.** A delimited table becomes `numeric_matrix` (eligible for RNA-seq / amplicon analysis) only when its header carries omics vocabulary (`gene`, `transcript`, `OTU`, `ASV`, `taxon`, …) or its first column looks like feature IDs (`ENSG…`, `ASV_001`, `OTU_1`, `k__Bacteria`). Clinical, survey or business tables (`patient`, `age`, `BMI`, `diagnosis`, `revenue`, …) are labelled `table` and routed to `generic_table`; numeric data without omics evidence is also treated as a generic table.
+- **The local model cannot override detected data kinds.** Workflow plans (LLM or heuristic) are filtered so a `table` can never trigger `rnaseq_de` or `amplicon`, and `fastq_qc` / `dna_vcf` / `genomics_fasta` only run when matching files exist.
+- **Tolerant FASTQ parsing.** CRLF line endings, blank lines, wrapped sequence/quality lines, repeated headers after `+`, missing `@` and records truncated at the end of a file are handled; only the affected records are skipped and counted. A strict mode (`iter_fastq(..., strict=True)`) is used by tests but not by the UI.
+- **Tolerant table parsing.** Delimiters are guessed (`\t` > `;` > `|` > `,`), gzip/bzip2/xz are detected by magic bytes regardless of the file name, and malformed rows are skipped instead of aborting the run. Excel (`.xlsx`) and JSON/JSONL inputs are supported (`openpyxl`).
+- **Archives.** `.zip`, `.tar.gz` and `.tgz` uploads are unpacked into a dedicated folder; path traversal, absolute paths, symlinks and nested archives are skipped, and size/member limits apply. Unreadable archives are kept with an explanatory note in the report instead of failing the upload.
+- **Snakemake on Windows.** Runs execute with `--nolock` (each run owns its directory). If Snakemake still exits non-zero during shut-down (e.g. lock-folder cleanup) while every rule already produced its outputs, the verified results are kept with a note in `engine.json` instead of re-running the pipeline.
 
 ---
 
@@ -122,8 +138,10 @@ bioinformatics-analysis/
 │   ├── main.py                 # FastAPI routes (upload, inspect, runs, downloads, Q&A)
 │   ├── config.py               # Environment settings & tool discovery
 │   ├── core/
-│   │   ├── ingest.py           # File sniffing, checksums, manifest
-│   │   ├── parsers.py          # FASTA/FASTQ/VCF/table streaming parsers
+│   │   ├── textio.py           # Compression-aware text I/O (gzip/bz2/xz by magic bytes)
+│   │   ├── ingest.py           # Conservative file sniffing, checksums, manifest
+│   │   ├── archives.py         # Safe ZIP / TAR.GZ expansion
+│   │   ├── parsers.py          # Tolerant FASTA/FASTQ/VCF/table streaming parsers
 │   │   ├── stats_utils.py      # Normalization, BH FDR, PCA/PCoA, diversity, N50
 │   │   ├── plotting.py         # Matplotlib/Seaborn figure library
 │   │   └── runner.py           # Run lifecycle + Snakemake orchestration
@@ -167,7 +185,7 @@ Full details in [docs/API.md](docs/API.md).
 pytest -q
 ```
 
-Tests generate synthetic FASTQ, FASTA, VCF, count and ASV matrices, execute every workflow, verify figures and tables, and build both HTML and PDF reports.
+Tests generate synthetic FASTQ, FASTA, VCF, count and ASV matrices, execute every workflow, verify figures and tables, and build both HTML and PDF reports. `tests/test_robustness.py` covers the defensive behaviour: clinical/sales tables never become omics matrices, LLM plans cannot force RNA-seq on non-omics data, truncated/wrapped/CRLF/garbage FASTQ files, gzip files with a wrong or missing extension, ZIP/TAR expansion and archive-safety limits, oversized-upload cleanup, and Snakemake shutdown handling. On Windows machines with restricted temp-directory permissions run `pytest -q --basetemp=.venv/_tmp/pytest_bt -p no:cacheprovider`.
 
 ---
 
