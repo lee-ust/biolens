@@ -209,6 +209,8 @@ class RunManager:
         if not path.exists():
             return {"run_id": run_id, "status": "unknown", "message": "No status file"}
         state = json.loads(path.read_text(encoding="utf-8"))
+        if state.get("status") == "completed":
+            state["progress"] = 100
         stages_path = run_dir / "stages.jsonl"
         if stages_path.exists():
             stages = []
@@ -226,7 +228,8 @@ class RunManager:
                 done = sum(1 for s in stages if s.get("status") == "completed")
                 cfg = run_dir / "pipeline_config.json"
                 n_wf = len(json.loads(cfg.read_text(encoding="utf-8")).get("workflows", [])) if cfg.exists() else 1
-                state["progress"] = max(5, min(95, round(10 + 85 * done / max(1, n_wf + 4))))
+                state["progress"] = 100 if state.get("status") == "completed" else (
+                    max(5, min(95, round(10 + 85 * done / max(1, n_wf + 4)))))
         return state
 
     def overview(self, run_id: str) -> dict[str, Any] | None:
@@ -275,7 +278,7 @@ class RunManager:
                 "progress": st.get("progress", 0),
                 "updated_at": st.get("updated_at", 0),
                 "primary_workflow": plan.get("primary_workflow"),
-                "n_files": len((d / "inputs").glob("*")) if (d / "inputs").exists() else 0,
+                "n_files": sum(1 for _ in (d / "inputs").glob("*")) if (d / "inputs").exists() else 0,
                 "has_pdf": (d / "report.pdf").exists(),
             })
         return runs

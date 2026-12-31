@@ -97,3 +97,25 @@ def test_pdf_includes_engine_and_per_workflow_insight(tmp_path):
 def test_r_bridge_single_group_guard(tmp_path):
     df = pd.DataFrame({"s1": [1, 2, 3], "s2": [4, 5, 6]}, index=["g1", "g2", "g3"])
     assert run_r_crosscheck(df, {"s1": "control", "s2": "control"}, tmp_path) is None
+
+
+def test_api_history_and_progress(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import config
+    from app.core import runner
+    from app.main import app
+    monkeypatch.setattr(config, "RUNS_DIR", tmp_path, raising=False)
+    monkeypatch.setattr(runner, "RUNS_DIR", tmp_path, raising=False)
+    run = tmp_path / "run_test_001"
+    (run / "inputs").mkdir(parents=True)
+    (run / "inputs" / "a.csv").write_text("x\n1\n", encoding="utf-8")
+    (run / "status.json").write_text(
+        json.dumps({"run_id": run.name, "status": "completed", "progress": 95}), encoding="utf-8"
+    )
+    client = TestClient(app)
+    resp = client.get("/api/runs")
+    assert resp.status_code == 200
+    entries = resp.json()["runs"]
+    assert len(entries) == 1
+    assert entries[0]["n_files"] == 1
+    assert entries[0]["progress"] == 100
