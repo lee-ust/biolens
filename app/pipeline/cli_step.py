@@ -153,9 +153,13 @@ def cmd_interpret(args: argparse.Namespace) -> None:
         # Focus the multi-pass accuracy budget on the primary workflow;
         # secondary workflows still receive a grounded single-pass LLM review.
         passes = primary_passes if res["workflow"] == plan["primary_workflow"] else 1
+        _append_log(run_dir, f"interpret:{res['workflow']}",
+                    f"Interpreting {res['workflow']} ({passes} pass{'es' if passes > 1 else ''})", "running")
         insights_by_workflow[res["workflow"]] = interpret_result(
             res, res["workflow"], client, n_passes=passes
         )
+        _append_log(run_dir, f"interpret:{res['workflow']}",
+                    f"Interpreted {res['workflow']}", "completed")
     payload = {
         "primary_workflow": plan["primary_workflow"],
         "model": client.model,

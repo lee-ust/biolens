@@ -136,6 +136,7 @@
         <div class="card-head"><h2>③ Pipeline Execution</h2><span class="badge info" id="engineBadge">Snakemake</span></div>
         <div class="progress-wrap"><div class="progress-bar" id="progressBar" style="width:5%"></div></div>
         <div class="run-message" id="runMessage">Starting Snakemake DAG…</div>
+        <p class="small muted">Multi-pass local LLM interpretation can take several minutes on a 4B model; computed statistics are already available in <code>results/</code> as each workflow finishes.</p>
         <div class="dag" id="dagList"></div>
         <div class="stage-timeline" id="stageTimeline"></div>
         <details class="log-box"><summary>Pipeline log</summary><pre id="logTail">Waiting for output…</pre></details>
