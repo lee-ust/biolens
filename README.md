@@ -42,8 +42,18 @@ Optional but recommended:
 
 ### 2. Start the web UI
 
+**Windows (recommended): double-click `start.bat`** (or run `start.bat --port 9000`). It calls
+`.venv\Scripts\python.exe` explicitly, sets up a project-local temp/cache directory, starts the
+server and opens the browser automatically once `/api/health` responds. Extra arguments such as
+`--port` or `--host` are forwarded to `run.py`. On first use, if `.venv` is missing, the script
+creates it and installs `requirements.txt` for you.
+
+Do **not** launch with a bare `python run.py` unless the venv is activated: a system Python on
+PATH has none of the required packages and fails with `ModuleNotFoundError: No module named 'uvicorn'`.
+
 ```bash
-python run.py
+# Manual / Linux / macOS
+.venv\Scripts\python.exe run.py       # Windows, or: source .venv/bin/activate && python run.py
 ```
 
 Open **http://127.0.0.1:8765**. Choose a demo dataset (**Multi-omics**, **RNA-seq**, or **16S microbiome**) and click **▶ Run Demo** to watch the complete pipeline end-to-end. In the workflow plan step you can toggle the local LLM, select any installed Ollama model, and choose 1/3/5 self-consistency passes to trade analysis time for accuracy.
@@ -104,6 +114,7 @@ A 4B model can hallucinate, so BioLens treats it as **decision support**, not as
 
 ```
 bioinformatics-analysis/
+├── start.bat                   # One-click Windows launcher (venv python + browser)
 ├── run.py                      # Web server launcher
 ├── requirements.txt            # Python dependencies
 ├── pyproject.toml              # Package metadata

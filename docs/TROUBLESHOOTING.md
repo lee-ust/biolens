@@ -1,5 +1,10 @@
 # Troubleshooting
 
+### `ModuleNotFoundError: No module named 'uvicorn'` (or `fastapi`, `numpy`, ...)
+- You launched with a bare `python run.py`, which uses the system Python on PATH instead of the project virtualenv. Dependencies live in `.venv` only.
+- **Fix:** on Windows double-click `start.bat` (or run `.venv\Scripts\python.exe run.py`). On Linux/macOS use `source .venv/bin/activate && python run.py`.
+- `start.bat` pins the venv interpreter, sets project-local `TMP`/`TEMP`/`TMPDIR`/`MPLCONFIGDIR`, and opens the browser once the server is healthy. If `.venv` is missing it creates it and installs `requirements.txt`.
+
 ### Ollama shows "offline"
 - Start Ollama (`ollama serve`) and pull a Qwen model: `ollama pull qwen3.5:4b`.
 - If Ollama listens on another host/port, set `OLLAMA_HOST=http://host:11434`.
@@ -8,7 +13,7 @@
 
 ### Snakemake missing or fails
 - Install with `pip install "snakemake>=8"`.
-- On Windows, ensure the project's `.venv\Scripts` is on PATH or run via `python run.py` (BioLens locates `.venv/Scripts/snakemake.exe`, `.venv-sm2/Scripts/snakemake.exe` or PATH automatically).
+- On Windows, ensure the project's `.venv\Scripts` is on PATH or use `start.bat` (BioLens locates `.venv/Scripts/snakemake.exe`, `.venv-sm2/Scripts/snakemake.exe` or PATH automatically).
 - On **Python 3.14 + Windows**, `immutables` (a Snakemake dependency) has no prebuilt wheel and requires MSVC Build Tools. Workaround: install Snakemake into a separate Python 3.12 helper environment, e.g. `uv venv --python 3.12 .venv-sm2 && uv pip install --python .venv-sm2/Scripts/python.exe snakemake`; BioLens will detect that executable while your analysis steps still run in the main Python environment.
 - If Snakemake cannot execute (for example, restricted sandbox temp-directory permissions), BioLens automatically falls back to direct execution of the identical `plan → analyze → interpret → report` steps. `engine.json` and `snakemake.log` record what happened.
 
