@@ -1,8 +1,15 @@
 # ◈ BioLens — Local AI-Assisted Bioinformatics Workbench
 
+[![CI](https://github.com/lee-ust/biolens/actions/workflows/ci.yml/badge.svg)](https://github.com/lee-ust/biolens/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![Tests](https://img.shields.io/badge/tests-41%20passing-brightgreen.svg)](#testing)
+
 Upload sequencing files or omics tables → BioLens detects the data type, consults a local **Qwen 4B** model via Ollama to choose and interpret the analysis, runs a **Snakemake** pipeline (Python + R + scientific statistics), and produces a **comprehensive interactive report with figures, numbers, QC verdicts, prioritized next steps, and one-click PDF download**.
 
 Everything runs **locally**. No sequencing data leaves your machine.
+
+**Jump to:** [Quick Start](#quick-start) · [Workflows](#workflows) · [File Detection & Robustness](#file-detection--robustness) · [How the Local 4B Model Is Used Safely](#how-the-local-4b-model-is-used-safely) · [API](#api-overview) · [Testing](#testing) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Contributing](#contributing)
 
 ---
 
@@ -22,11 +29,14 @@ Everything runs **locally**. No sequencing data leaves your machine.
 
 ## Quick Start
 
-### 1. Install dependencies
+### 1. Get the code & install dependencies
 
 Python **3.11–3.13** is recommended (Snakemake wheels are readily available). On Python 3.14 + Windows, see [Troubleshooting](docs/TROUBLESHOOTING.md) for installing Snakemake in a small helper venv.
 
 ```bash
+git clone https://github.com/lee-ust/biolens.git
+cd biolens
+
 python -m venv .venv
 # Windows
 .venv\Scripts\activate
@@ -35,6 +45,8 @@ source .venv/bin/activate
 
 pip install -r requirements.txt
 ```
+
+Alternatively `pip install .` installs BioLens as a package with a `biolens` console command (the `start.bat` launcher still expects the clone + `.venv` layout above).
 
 Optional but recommended:
 - **Ollama + Qwen 4B**: `ollama pull qwen3.5:4b` (or any local Qwen model). The app auto-detects the best available Qwen model.
@@ -107,7 +119,7 @@ Real-world files rarely match textbook examples, so BioLens is deliberately cons
 - **Content beats file name.** Only files whose *contents* look like sequencing data (a real FASTQ header/`+`/sequence/quality pattern, `##fileformat=VCF`, GFF/BED/SAM columns, `>` FASTA headers) are labelled `fastq` / `fasta` / `vcf` / `gff` / `bed` / `sam`. A `.fastq` file full of garbage is reported as `unknown` instead of being forced through the FASTQ pipeline.
 - **Tabular data is not assumed to be omics.** A delimited table becomes `numeric_matrix` (eligible for RNA-seq / amplicon analysis) only when its header carries omics vocabulary (`gene`, `transcript`, `OTU`, `ASV`, `taxon`, …) or its first column looks like feature IDs (`ENSG…`, `ASV_001`, `OTU_1`, `k__Bacteria`). Clinical, survey or business tables (`patient`, `age`, `BMI`, `diagnosis`, `revenue`, …) are labelled `table` and routed to `generic_table`; numeric data without omics evidence is also treated as a generic table.
 - **The local model cannot override detected data kinds.** Workflow plans (LLM or heuristic) are filtered so a `table` can never trigger `rnaseq_de` or `amplicon`, and `fastq_qc` / `dna_vcf` / `genomics_fasta` only run when matching files exist.
-- **Tolerant FASTQ parsing.** CRLF line endings, blank lines, wrapped sequence/quality lines, repeated headers after `+`, missing `@` and records truncated at the end of a file are handled; only the affected records are skipped and counted. A strict mode (`iter_fastq(..., strict=True)`) is used by tests but not by the UI.
+- **Tolerant FASTQ parsing.** CRLF line endings, blank lines, wrapped sequence/quality lines, repeated headers after `+`, stray lines and files sliced mid-record (garbage before the first `@` header) are handled; only the affected records are skipped and counted. A strict mode (`iter_fastq(..., strict=True)`) is used by tests but not by the UI.
 - **Tolerant table parsing.** Delimiters are guessed (`\t` > `;` > `|` > `,`), gzip/bzip2/xz are detected by magic bytes regardless of the file name, and malformed rows are skipped instead of aborting the run. Excel (`.xlsx`) and JSON/JSONL inputs are supported (`openpyxl`).
 - **Archives.** `.zip`, `.tar.gz` and `.tgz` uploads are unpacked into a dedicated folder; path traversal, absolute paths, symlinks and nested archives are skipped, and size/member limits apply. Unreadable archives are kept with an explanatory note in the report instead of failing the upload.
 - **Snakemake on Windows.** Runs execute with `--nolock` (each run owns its directory). If Snakemake still exits non-zero during shut-down (e.g. lock-folder cleanup) while every rule already produced its outputs, the verified results are kept with a note in `engine.json` instead of re-running the pipeline.
@@ -129,7 +141,7 @@ A 4B model can hallucinate, so BioLens treats it as **decision support**, not as
 ## Project Structure
 
 ```
-bioinformatics-analysis/
+biolens/
 ├── start.bat                   # One-click Windows launcher (venv python + browser)
 ├── run.py                      # Web server launcher
 ├── requirements.txt            # Python dependencies
